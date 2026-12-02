@@ -1,0 +1,163 @@
+```{r}
+# 1. Persiapan paket dan data
+
+
+
+pkgs <- c("readxl", "dplyr", "ggplot2", "car", "lmtest", "sandwich", "FSA")
+missing_pkgs <- pkgs[!pkgs %in% installed.packages()[, "Package"]]
+if (length(missing_pkgs) > 0) {
+  install.packages(missing_pkgs)
+}
+
+library(readxl)
+library(dplyr)
+library(ggplot2)
+library(car)       # VIF, Levene
+library(lmtest)    # Breusch-Pagan, coeftest
+library(sandwich)  # robust standard error
+library(FSA)       # uji post hoc Dunn
+
+Data_uji_clean_drop <- read_excel("Data_uji_clean_drop.xlsx")
+df <- Data_uji_clean_drop
+
+df <- df %>%
+  rename(jam_belajar = Jam_Belajar_Per_Minggu,
+         jarak       = Jarak_Kampus,
+         tinggal     = Jenis_Tempat_Tinggal,
+         organisasi  = Keterlibatan_Organisasi) %>%
+  mutate(
+    # jarak diperlakukan sebagai kategori (dummy di regresi), referensi: "< 1 km"
+    jarak = factor(jarak,
+                   levels  = c("< 1 km", "1 km - 2 km", "2 km - 3 km",
+                               "3 km - 4 km", "> 5 km"),
+                   ordered = FALSE),
+    # kategori referensi: Kos (kategori terbanyak)
+    tinggal = relevel(factor(tinggal), ref = "Kos"),
+    # kategori referensi: Tidak Aktif
+    organisasi = relevel(factor(organisasi), ref = "Tidak Aktif")
+  )
+
+nrow(df)
+
+# 2. Statistik deskriptif
+
+summary(df$jam_belajar)
+sd(df$jam_belajar)
+
+table(df$jarak)
+table(df$tinggal)
+table(df$organisasi)
+
+df %>% group_by(jarak)      %>% summarise(n = n(), rerata = mean(jam_belajar), median = median(jam_belajar))
+df %>% group_by(tinggal)    %>% summarise(n = n(), rerata = mean(jam_belajar), median = median(jam_belajar))
+df %>% group_by(organisasi) %>% summarise(n = n(), rerata = mean(jam_belajar), median = median(jam_belajar))
+
+# 3. Visualisasi
+
+
+ggplot(df, aes(jam_belajar)) +
+  geom_histogram(bins = 30, fill = "steelblue", color = "white") +
+  labs(title = "Distribusi jam belajar per minggu", x = "Jam belajar", y = "Frekuensi")
+
+ggplot(df, aes(jarak, jam_belajar)) +
+  geom_boxplot(fill = "lightblue") +
+  coord_cartesian(ylim = c(0, 50)) +
+  labs(title = "Jam belajar menurut jarak ke kampus", x = "Jarak", y = "Jam belajar")
+
+ggplot(df, aes(reorder(tinggal, jam_belajar, median), jam_belajar)) +
+  geom_boxplot(fill = "lightgreen") +
+  coord_flip(ylim = c(0, 50)) +
+  labs(title = "Jam belajar menurut jenis tempat tinggal", x = "", y = "Jam belajar")
+
+ggplot(df, aes(reorder(organisasi, jam_belajar, median), jam_belajar)) +
+  geom_boxplot(fill = "khaki") +
+  coord_flip(ylim = c(0, 50)) +
+  labs(title = "Jam belajar menurut keterlibatan organisasi", x = "", y = "Jam belajar")
+
+# 4. Uji normalitas dan homogenitas varians
+
+shapiro.test(df$jam_belajar)   # distribusi Y miring kanan, normalitas kemungkinan ditolak
+leveneTest(jam_belajar ~ jarak,      data = df)
+leveneTest(jam_belajar ~ tinggal,    data = df)
+leveneTest(jam_belajar ~ organisasi, data = df)
+
+# 5. Statistika nonparametrik: Kruskal-Wallis dan Dunn
+
+kruskal.test(jam_belajar ~ jarak,      data = df)
+kruskal.test(jam_belajar ~ tinggal,    data = df)
+kruskal.test(jam_belajar ~ organisasi, data = df)
+
+# Ukuran efek Kruskal-Wallis (epsilon kuadrat) untuk tempat tinggal
+kw <- kruskal.test(jam_belajar ~ tinggal, data = df)
+kw$statistic / (nrow(df) - 1)
+
+# Post hoc Dunn hanya untuk tempat tinggal (satu-satunya yang signifikan)
+dunnTest(jam_belajar ~ tinggal, data = df, method = "bonferroni")
+
+# 6. Uji chi-square antar variabel penjelas
+
+
+set.seed(123)
+
+chisq.test(table(df$jarak, df$tinggal),     simulate.p.value = TRUE, B = 10000)
+chisq.test(table(df$tinggal, df$organisasi), simulate.p.value = TRUE, B = 10000)
+chisq.test(table(df$jarak, df$organisasi))
+
+# Cek frekuensi harapan
+suppressWarnings(chisq.test(table(df$jarak, df$tinggal))$expected)
+
+# 7. Regresi linear berganda
+
+# Model 1: Y asli
+m1 <- lm(jam_belajar ~ jarak + tinggal + organisasi, data = df)
+summary(m1)
+
+# Model 2: Y ditransformasi log(1 + Y), karena Y miring kanan dan ada nilai 0
+df$log_jam <- log1p(df$jam_belajar)
+m2 <- lm(log_jam ~ jarak + tinggal + organisasi, data = df)
+summary(m2)
+
+# 8. Uji asumsi regresi
+
+for (m in list(m1 = m1, m2 = m2)) {
+  cat("\n--- Diagnostik model ---\n")
+  print(shapiro.test(residuals(m)))   # normalitas residual
+  print(bptest(m))                    # homoskedastisitas (Breusch-Pagan)
+  print(vif(m))                       # multikolinearitas (GVIF)
+}
+
+par(mfrow = c(2, 2)); plot(m1)   # diagnostik grafis model 1
+par(mfrow = c(2, 2)); plot(m2)   # diagnostik grafis model 2
+par(mfrow = c(1, 1))
+
+# Pengamatan berpengaruh
+cooksd <- cooks.distance(m2)
+which(cooksd > 4 / nrow(df))
+
+# 9. Inferensi robust (HC3)
+
+coeftest(m1, vcov = vcovHC(m1, type = "HC3"))
+coeftest(m2, vcov = vcovHC(m2, type = "HC3"))
+
+# Interval kepercayaan 95% (robust) untuk model log
+est <- coeftest(m2, vcov = vcovHC(m2, type = "HC3"))
+ci  <- cbind(est[, 1] - 1.96 * est[, 2], est[, 1] + 1.96 * est[, 2])
+colnames(ci) <- c("2.5%", "97.5%")
+round(cbind(Estimasi = est[, 1], ci, p = est[, 4]), 4)
+
+# Persentase perubahan jam belajar (model log): (exp(b) - 1) * 100
+round((exp(coef(m2)) - 1) * 100, 1)
+
+# 10. Uji kontribusi tiap variabel (Anova tipe II)
+
+Anova(m1, type = 2, white.adjust = "hc3")
+Anova(m2, type = 2, white.adjust = "hc3")
+
+# 11. Pembanding (opsional): regresi kuantil
+
+# install.packages("quantreg"); library(quantreg)
+# mq <- rq(jam_belajar ~ jarak + tinggal + organisasi, tau = 0.5, data = df)
+# summary(mq, se = "boot")
+
+
+```
